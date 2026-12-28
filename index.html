@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arcane Accord VR — Quest 3S Prototype</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #07090f;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #fff;
+    }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      background: rgba(10, 14, 24, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 12px;
+      padding: 12px 16px;
+      pointer-events: none;
+      backdrop-filter: blur(8px);
+      max-width: 300px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    #hud strong { color: #ff9d42; }
+    .class-bar {
+      position: fixed;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+    }
+    .class-btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: rgba(15, 20, 35, 0.8);
+      color: #e5e9f5;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .class-btn.active {
+      border-color: #fff;
+      background: rgba(255, 255, 255, 0.18);
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div><strong>Arcane Accord VR</strong></div>
+    <div>Class: <span id="classLabel">Fire</span></div>
+    <div>Boss HP: <span id="hpLabel">1000</span> / 1000</div>
+    <div style="opacity:0.8;margin-top:6px;">
+      <b>Quest 3S:</b> Trigger = Cast · Grip = Switch Class<br/>
+      <b>Desktop Preview:</b> Click = Cast · 1/2/3 = Switch Class
+    </div>
+  </div>
+
+  <div class="class-bar">
+    <button class="class-btn active" data-cls="0">1. Fire</button>
+    <button class="class-btn" data-cls="1">2. Portals</button>
+    <button class="class-btn" data-cls="2">3. Sound</button>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+    // --- Setup ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x090c16);
+    scene.fog = new THREE.FogExp2(0x090c16, 0.025);
+
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 150);
+    camera.position.set(0, 1.6, 5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.xr.enabled = true;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    // --- Lighting ---
+    const hemi = new THREE.HemisphereLight(0x88aaff, 0x221a12, 0.7);
+    scene.add(hemi);
+
+    const dir = new THREE.DirectionalLight(0xffe6cc, 1.8);
+    dir.position.set(10, 20, 8);
+    scene.add(dir);
+
+    const arenaGlow = new THREE.PointLight(0x4f7cff, 4, 30);
+    arenaGlow.position.set(0, 3, -10);
+    scene.add(arenaGlow);
+
+    // --- Arena Floor & Monoliths ---
+    const floor = new THREE.Mesh(
+      new THREE.CylinderGeometry(28, 28, 0.6, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0x181c28,
+        roughness: 0.75,
+        metalness: 0.25
+      })
+    );
+    floor.position.y = -0.3;
+    scene.add(floor);
+
+    const grid = new THREE.GridHelper(50, 25, 0x3b4d7a, 0x1d2438);
+    grid.position.y = 0.01;
+    scene.add(grid);
+
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const pillar = new THREE.Mesh(
+        new THREE.BoxGeometry(1.6, 6 + (i % 3) * 2.5, 1.6),
+        new THREE.MeshStandardMaterial({ color: 0x232838, roughness: 0.6, metalness: 0.3 })
+      );
+      pillar.position.set(Math.cos(angle) * 20, (6 + (i % 3) * 2.5) / 2, Math.sin(angle) * 20 - 4);
+      scene.add(pillar);
+    }
+
+    // --- Classes ---
+    const CLASSES = [
+      { name: 'Fire', color: 0xff5a1f, speed: 26, dmg: 35, radius: 0.28 },
+      { name: 'Portals', color: 0x00e5ff, speed: 22, dmg: 25, radius: 0.42 },
+      { name: 'Sound', color: 0xb04cff, speed: 18, dmg: 30, radius: 0.55 }
+    ];
+    let currentClass = 0;
+
+    const classLabel = document.getElementById('classLabel');
+    const hpLabel = document.getElementById('hpLabel');
+    const buttons = document.querySelectorAll('.class-btn');
+
+    function setClass(idx) {
+      currentClass = (idx + CLASSES.length) % CLASSES.length;
+      classLabel.textContent = CLASSES[currentClass].name;
+      buttons.forEach((b, i) => b.classList.toggle('active', i === currentClass));
+      [leftAura, rightAura].forEach(a => a.material.color.setHex(CLASSES[currentClass].color));
+    }
+
+    buttons.forEach(btn => {
+      btn.addEventListener('click', () => setClass(Number(btn.dataset.cls)));
+    });
+
+    // --- Boss ---
+    const bossGroup = new THREE.Group();
+    bossGroup.position.set(0, 0, -14);
+    scene.add(bossGroup);
+
+    const bossBody = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(2.8, 1),
+      new THREE.MeshStandardMaterial({ color: 0x2c2a3a, roughness: 0.35, metalness: 0.75, flatShading: true })
+    );
+    bossBody.position.y = 4.2;
+    bossGroup.add(bossBody);
+
+    const bossCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.1, 0),
+      new THREE.MeshStandardMaterial({ color: 0xff2a55, emissive: 0xff1144, emissiveIntensity: 2.5 })
+    );
+    bossCore.position.y = 4.2;
+    bossGroup.add(bossCore);
+
+    const bossRing = new THREE.Mesh(
+      new THREE.TorusGeometry(4.2, 0.14, 12, 48),
+      new THREE.MeshStandardMaterial({ color: 0xffaa33, emissive: 0xff6600, emissiveIntensity: 1.5 })
+    );
+    bossRing.position.y = 4.2;
+    bossGroup.add(bossRing);
+
+    // Diegetic Boss Health Bar
+    const hpBarBg = new THREE.Mesh(
+      new THREE.PlaneGeometry(6, 0.45),
+      new THREE.MeshBasicMaterial({ color: 0x111111, side: THREE.DoubleSide })
+    );
+    hpBarBg.position.set(0, 8.2, 0);
+    bossGroup.add(hpBarBg);
+
+    const hpBarFill = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.8, 0.3),
+      new THREE.MeshBasicMaterial({ color: 0xff3355, side: THREE.DoubleSide })
+    );
+    hpBarFill.position.set(0, 8.2, 0.02);
+    bossGroup.add(hpBarFill);
+
+    let bossHP = 1000;
+    const maxBossHP = 1000;
+    let bossHitFlash = 0;
+
+    function damageBoss(amount) {
+      bossHP = Math.max(0, bossHP - amount);
+      hpLabel.textContent = bossHP;
+      const ratio = bossHP / maxBossHP;
+      hpBarFill.scale.x = Math.max(0.001, ratio);
+      hpBarFill.position.x = -2.9 * (1 - ratio);
+      bossHitFlash = 0.15;
+
+      if (bossHP === 0) {
+        spawnBurst(bossGroup.position.clone().add(new THREE.Vector3(0, 4.2, 0)), 0xffd700, 45);
+        setTimeout(() => {
+          bossHP = maxBossHP;
+          hpLabel.textContent = bossHP;
+          hpBarFill.scale.x = 1;
+          hpBarFill.position.x = 0;
+        }, 2000);
+      }
+    }
+
+    // --- VR Controllers & Hand Auras ---
+    const leftAura = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 16, 16),
+      new THREE.MeshBasicMaterial({ color: CLASSES[0].color, transparent: true, opacity: 0.75 })
+    );
+    const rightAura = leftAura.clone();
+    rightAura.material = leftAura.material.clone();
+
+    const controller0 = renderer.xr.getController(0);
+    const controller1 = renderer.xr.getController(1);
+    controller0.add(rightAura);
+    controller1.add(leftAura);
+
+    controller0.addEventListener('selectstart', () => castSpellFromObject(controller0));
+    controller1.addEventListener('selectstart', () => castSpellFromObject(controller1));
+    controller0.addEventListener('squeezestart', () => setClass(currentClass + 1));
+    controller1.addEventListener('squeezestart', () => setClass(currentClass + 1));
+
+    scene.add(controller0);
+    scene.add(controller1);
+
+    // --- Projectiles & Particles ---
+    const projectiles = [];
+    const particles = [];
+
+    function castSpellFromObject(obj) {
+      const cls = CLASSES[currentClass];
+      const origin = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      obj.getWorldPosition(origin);
+      obj.getWorldQuaternion(quat);
+
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize();
+      spawnSpell(origin, dir, cls);
+    }
+
+    function spawnSpell(origin, dir, cls) {
+      let mesh;
+      if (cls.name === 'Sound') {
+        mesh = new THREE.Mesh(
+          new THREE.TorusGeometry(cls.radius, 0.08, 10, 28),
+          new THREE.MeshBasicMaterial({ color: cls.color })
+        );
+        mesh.lookAt(origin.clone().add(dir));
+      } else if (cls.name === 'Portals') {
+        mesh = new THREE.Mesh(
+          new THREE.TorusGeometry(cls.radius, 0.06, 10, 24),
+          new THREE.MeshBasicMaterial({ color: cls.color })
+        );
+        mesh.lookAt(origin.clone().add(dir));
+      } else {
+        mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(cls.radius, 12, 12),
+          new THREE.MeshBasicMaterial({ color: cls.color })
+        );
+      }
+
+      mesh.position.copy(origin);
+      scene.add(mesh);
+
+      projectiles.push({
+        mesh,
+        vel: dir.clone().multiplyScalar(cls.speed),
+        cls,
+        life: 3.0
+      });
+    }
+
+    function spawnBurst(pos, color, count = 18) {
+      for (let i = 0; i < count; i++) {
+        const p = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.12, 0.12),
+          new THREE.MeshBasicMaterial({ color })
+        );
+        p.position.copy(pos);
+        const vel = new THREE.Vector3(
+          (Math.random() - 0.5) * 9,
+          (Math.random() - 0.2) * 9,
+          (Math.random() - 0.5) * 9
+        );
+        scene.add(p);
+        particles.push({ mesh: p, vel, life: 0.65 });
+      }
+    }
+
+    // Desktop fallback controls
+    window.addEventListener('keydown', (e) => {
+      if (e.key === '1') setClass(0);
+      if (e.key === '2') setClass(1);
+      if (e.key === '3') setClass(2);
+    });
+    window.addEventListener('pointerdown', (e) => {
+      if (e.target.tagName === 'BUTTON' || renderer.xr.isPresenting) return;
+      const origin = camera.position.clone().add(new THREE.Vector3(0, -0.15, -0.4));
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+      spawnSpell(origin, dir, CLASSES[currentClass]);
+    });
+
+    // --- Main Loop ---
+    const clock = new THREE.Clock();
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+
+      // Animate Boss
+      bossGroup.position.x = Math.sin(t * 0.45) * 6;
+      bossGroup.position.z = -14 + Math.cos(t * 0.35) * 2.5;
+      bossBody.rotation.y += dt * 0.6;
+      bossRing.rotation.x += dt * 1.1;
+      bossRing.rotation.y -= dt * 0.7;
+      bossCore.scale.setScalar(1 + Math.sin(t * 5) * 0.12);
+
+      if (bossHitFlash > 0) {
+        bossHitFlash -= dt;
+        bossBody.material.emissive.setHex(0xffffff);
+        bossBody.material.emissiveIntensity = bossHitFlash * 8;
+      } else {
+        bossBody.material.emissive.setHex(0x000000);
+        bossBody.material.emissiveIntensity = 0;
+      }
+
+      // Update Projectiles
+      const bossCenter = bossGroup.position.clone().add(new THREE.Vector3(0, 4.2, 0));
+      for (let i = projectiles.length - 1; i >= 0; i--) {
+        const pr = projectiles[i];
+        pr.life -= dt;
+        pr.mesh.position.addScaledVector(pr.vel, dt);
+        if (pr.cls.name === 'Sound') {
+          pr.mesh.scale.addScalar(dt * 3.5);
+        }
+
+        if (pr.mesh.position.distanceTo(bossCenter) < 3.4) {
+          damageBoss(pr.cls.dmg);
+          spawnBurst(pr.mesh.position, pr.cls.color, 20);
+          scene.remove(pr.mesh);
+          projectiles.splice(i, 1);
+          continue;
+        }
+
+        if (pr.life <= 0) {
+          scene.remove(pr.mesh);
+          projectiles.splice(i, 1);
+        }
+      }
+
+      // Update Particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.life -= dt;
+        pt.vel.y -= 12 * dt;
+        pt.mesh.position.addScaledVector(pt.vel, dt);
+        pt.mesh.scale.setScalar(Math.max(0.01, pt.life));
+        if (pt.life <= 0) {
+          scene.remove(pt.mesh);
+          particles.splice(i, 1);
+        }
+      }
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
